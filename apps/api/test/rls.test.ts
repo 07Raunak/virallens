@@ -81,7 +81,7 @@ async function withTenant<T>(userId: string, work: (client: PoolClient) => Promi
 describe('tenant Row Level Security', () => {
   it('connects as a non-owner app role with RLS enabled and forced on every tenant table', async () => {
     const role = await app.query(
-      `SELECT r.rolsuper, r.rolbypassrls,
+      `SELECT current_user AS role_name, r.rolsuper, r.rolbypassrls,
         EXISTS (
           SELECT 1 FROM pg_class c
           JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -93,6 +93,7 @@ describe('tenant Row Level Security', () => {
     );
     expect(role.rowCount).toBe(1);
     expect(role.rows[0]).toEqual({
+      role_name: appUser,
       rolsuper: false,
       rolbypassrls: false,
       owns_tenant_table: false,
@@ -138,6 +139,49 @@ describe('tenant Row Level Security', () => {
        WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'id'`,
     );
     expect(usersId.rows).toEqual([{ is_nullable: 'NO' }]);
+  });
+
+  it('limits the BYPASSRLS lookup owner to the two auth functions and tables', async () => {
+    const lookupRole = await admin.query(
+      `SELECT r.rolsuper, r.rolbypassrls, r.rolcanlogin,
+          pg_has_role($1, r.oid, 'MEMBER') AS app_is_member,
+          ARRAY(
+            SELECT p.proname::text FROM pg_proc p WHERE p.proowner = r.oid ORDER BY p.proname
+          )::text[] AS owned_functions,
+          EXISTS (
+            SELECT 1 FROM pg_class c
+            WHERE c.relowner = r.oid AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+          ) AS owns_relation,
+          has_table_privilege(r.rolname, 'public.users', 'SELECT') AS can_read_users,
+          has_table_privilege(r.rolname, 'public.sessions', 'SELECT') AS can_read_sessions,
+          has_table_privilege(r.rolname, 'public.documents', 'SELECT') AS can_read_documents,
+          has_table_privilege(r.rolname, 'public.users', 'INSERT') AS can_insert_users,
+          has_table_privilege(r.rolname, 'public.sessions', 'UPDATE') AS can_update_sessions
+       FROM pg_roles r WHERE r.rolname = 'virallens_auth_lookup'`,
+      [appUser],
+    );
+    expect(lookupRole.rows).toEqual([
+      {
+        rolsuper: false,
+        rolbypassrls: true,
+        rolcanlogin: false,
+        app_is_member: false,
+        owned_functions: ['lookup_session_by_token_hash', 'lookup_user_for_login'],
+        owns_relation: false,
+        can_read_users: true,
+        can_read_sessions: true,
+        can_read_documents: false,
+        can_insert_users: false,
+        can_update_sessions: false,
+      },
+    ]);
+
+    const lookupFunctions = await admin.query(
+      `SELECT proname, prosrc FROM pg_proc
+       WHERE proname IN ('lookup_user_for_login', 'lookup_session_by_token_hash')`,
+    );
+    expect(lookupFunctions.rows).toHaveLength(2);
+    expect(lookupFunctions.rows.every((row) => !row.prosrc.includes('app.user_id'))).toBe(true);
   });
 
   it('fails closed when app.user_id has never been set on the connection', async () => {
