@@ -1,2 +1,14 @@
 .env
 .env.*
+.git
+.gitignore
+node_modules
+**/node_modules
+.next
+**/.next
+dist
+**/dist
+storage
+**/storage
+coverage
+*.log
