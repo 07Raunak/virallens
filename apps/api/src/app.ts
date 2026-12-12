@@ -24,6 +24,7 @@ import { deleteStoredUpload } from './documents/storage.js';
 import { env } from './env.js';
 import { AppError } from './errors.js';
 import {
+  ProviderConfigurationError,
   ProviderRateLimitError,
   ProviderUnavailableError,
   type ProviderSet,
@@ -275,6 +276,10 @@ export async function createApp(
     }
     if (error instanceof ProviderRateLimitError || error instanceof ProviderUnavailableError) {
       res.status(503).json({ error: { code: error.code, message: error.message } });
+      return;
+    }
+    if (error instanceof ProviderConfigurationError) {
+      res.status(502).json({ error: { code: error.code, message: error.message } });
       return;
     }
     process.stderr.write(

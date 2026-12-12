@@ -53,3 +53,14 @@ export class ProviderUnavailableError extends Error {
     this.name = 'ProviderUnavailableError';
   }
 }
+
+export class ProviderConfigurationError extends Error {
+  readonly code = 'PROVIDER_CONFIGURATION_ERROR';
+
+  constructor(cause?: unknown) {
+    super('The AI provider rejected its configuration. Check the API key and model IDs.', {
+      cause,
+    });
+    this.name = 'ProviderConfigurationError';
+  }
+}

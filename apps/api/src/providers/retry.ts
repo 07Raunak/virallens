@@ -1,4 +1,8 @@
-import { ProviderRateLimitError, ProviderUnavailableError } from './contracts.js';
+import {
+  ProviderConfigurationError,
+  ProviderRateLimitError,
+  ProviderUnavailableError,
+} from './contracts.js';
 
 function statusCode(error: unknown): number | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
@@ -23,7 +27,12 @@ export async function withProviderRetry<T>(work: () => Promise<T>): Promise<T> {
     } catch (error) {
       lastError = error;
       const status = statusCode(error);
-      if (status !== undefined && status !== 429 && status < 500) throw error;
+      if (status !== undefined && status !== 429 && status < 500) {
+        if (status === 400 || status === 401 || status === 403) {
+          throw new ProviderConfigurationError(error);
+        }
+        throw error;
+      }
       if (attempt < 3) {
         await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
       }

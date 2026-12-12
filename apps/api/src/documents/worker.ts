@@ -5,6 +5,7 @@ import { appPool, withUser } from '../db.js';
 import { env } from '../env.js';
 import { AppError } from '../errors.js';
 import {
+  ProviderConfigurationError,
   ProviderRateLimitError,
   ProviderUnavailableError,
   type ProviderSet,
@@ -31,9 +32,20 @@ type VersionToProcess = {
   version_number: number;
 };
 
+function errorDetail(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown';
+  const cause = (error as { cause?: unknown }).cause;
+  if (cause instanceof Error) return `${error.message} (${cause.message.slice(0, 300)})`;
+  return error.message.slice(0, 300);
+}
+
 function errorCode(error: unknown): string {
   if (error instanceof AppError) return error.code;
-  if (error instanceof ProviderRateLimitError || error instanceof ProviderUnavailableError) {
+  if (
+    error instanceof ProviderRateLimitError ||
+    error instanceof ProviderUnavailableError ||
+    error instanceof ProviderConfigurationError
+  ) {
     return error.code;
   }
   return 'INGESTION_FAILED';
@@ -247,6 +259,7 @@ export async function processNextIngestion(providers: ProviderSet): Promise<bool
     await finishIngestion(job, version, parsed, embeddings);
   } catch (error) {
     const code = errorCode(error);
+    process.stderr.write(`Ingestion failed: ${code} :: ${errorDetail(error)}\n`);
     const retryable =
       error instanceof ProviderRateLimitError ||
       error instanceof ProviderUnavailableError ||
