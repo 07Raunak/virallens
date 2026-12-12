@@ -14,6 +14,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "npm run test --workspaces --if-present",
+    "smoke": "node scripts/smoke.mjs",
+    "eval": "node scripts/eval.mjs",
     "check": "bash scripts/check.sh"
   },
   "devDependencies": {
