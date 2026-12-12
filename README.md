@@ -96,14 +96,15 @@ npm run eval          # real Gemini, 12 fixture questions; writes eval/RESULTS.m
 ### Results in this environment
 
 - Local gate: format, lint, typecheck pass. Vitest: **27/27 tests pass** against real PostgreSQL with fake providers.
-- Full Docker stack: `docker compose build` and `docker compose up` succeeded. The migrate service completed, `GET /health` returned `{"ok":true}`, and `/` and `/login` returned 200. PostgreSQL was kept running; API, web, and migrate were stopped after verification.
-- Real-provider smoke: **2/3 checks passed**. Signup and upload succeeded; ingestion failed with `PROVIDER_CONFIGURATION_ERROR`.
-- Real-provider eval: **blocked, 0/12 questions attempted**. The configured Gemini key was rejected with `API_KEY_INVALID`. See [eval/RESULTS.md](eval/RESULTS.md) for the generated report, including the raw failure.
-- Live Gemini answering, embeddings, and transcription remain **unverified** until a valid key is supplied. The smoke script and eval harness are ready to rerun with a valid key.
+- Full Docker stack: `migrate` completed, `GET /health` returned `{"ok":true}`, and `/`, `/login`, and `/signup` returned 200. The API, web, and PostgreSQL containers are running from the built images (`docker compose up -d --no-build`). A clean rebuild after the Dockerfile npm-cache change is still unverified because the npm registry kept timing out on this network.
+- Real-provider smoke with a valid free-tier key: **8/8 checks passed**. Signup, login, PDF upload, ingestion to version 1, a cited answer, and abstention with no citations all succeeded.
+- Real-provider eval: **11/12 questions passed**. See [eval/RESULTS.md](eval/RESULTS.md). The one failure, `remote-days-old`, is a known eval weakness rather than a retrieval bug: the leading question "Do employees work remotely three days per week?" produced "up to four days per week, which includes working three days per week" with a verified v2 citation. The version check only looks for the substring "three days", so it flags a correct, current-version answer.
+- Live Gemini answering, page transcription, and 768-dim embeddings are **verified** with `gemini-3.5-flash-lite` and `gemini-embedding-2`.
 
 ## Known issues
 
-- The checked environment's `GEMINI_API_KEY` was invalid, so no live model call succeeded. This is an environment/credential failure, not a test pass.
+- A shell-level `GEMINI_API_KEY` overrides the value in `.env` for Docker Compose interpolation. If ingestion still reports `API_KEY_INVALID` after editing `.env`, unset the stale variable or recreate the API with the file value; the running container is not affected.
+- The eval's `old-not-used` check is a substring test, so a correct answer that mentions the old number while citing the new version can be marked as a failure. This is the `remote-days-old` case above.
 - The ingestion worker runs inside the API process; a crash interrupts in-flight jobs, which are requeued after `JOB_LOCK_TIMEOUT_MS`.
 - `PARSE_TIMEOUT_MS` rejects the job but cannot cancel an in-flight parser or provider call.
 - Rate limiting is in-memory per API instance, so multiple instances do not share counters.
