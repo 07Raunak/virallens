@@ -10,7 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test",
     "test": "vitest run --reporter=verbose",
-    "migrate": "tsx src/migrate.ts"
+    "migrate": "node --env-file=../../.env --import tsx src/migrate.ts"
   },
   "dependencies": {
     "@virallens/shared": "0.1.0",
