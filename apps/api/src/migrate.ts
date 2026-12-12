@@ -49,6 +49,9 @@ async function main(): Promise<void> {
       await client.query(
         `GRANT EXECUTE ON FUNCTION public.lookup_user_for_login(text), public.lookup_session_by_token_hash(text) TO ${appUserName}`,
       );
+      await client.query(
+        `GRANT EXECUTE ON FUNCTION public.claim_ingest_job(text, integer) TO ${appUserName}`,
+      );
 
       await client.query('COMMIT');
     } catch (error) {

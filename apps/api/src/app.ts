@@ -5,18 +5,32 @@ import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
+import multer from 'multer';
 import { z } from 'zod';
 import { authCredentialsSchema } from '@virallens/shared';
 
+import {
+  csrfCookie,
+  hashSessionToken,
+  requireCsrf,
+  requireSession,
+  sessionCookie,
+  type AuthenticatedRequest,
+} from './auth/middleware.js';
+import { createChatRouter } from './chat/router.js';
 import { appPool, withUser } from './db.js';
+import { createDocumentsRouter } from './documents/router.js';
+import { deleteStoredUpload } from './documents/storage.js';
 import { env } from './env.js';
+import { AppError } from './errors.js';
+import {
+  ProviderRateLimitError,
+  ProviderUnavailableError,
+  type ProviderSet,
+} from './providers/contracts.js';
+import { createProviders } from './providers/index.js';
 
 const router = express.Router();
-
-export type AuthenticatedRequest = Request & { userId?: string };
-
-const sessionCookie = 'virallens_session';
-const csrfCookie = 'virallens_csrf';
 let dummyPasswordHash: Promise<string> | undefined;
 
 function getDummyPasswordHash(): Promise<string> {
@@ -24,10 +38,6 @@ function getDummyPasswordHash(): Promise<string> {
     type: argon2.argon2id,
   });
   return dummyPasswordHash;
-}
-
-function hashToken(token: string): string {
-  return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 function randomToken(): string {
@@ -38,7 +48,7 @@ function csrfCookieOptions() {
   return {
     httpOnly: false,
     sameSite: 'lax' as const,
-    secure: process.env.NODE_ENV === 'production',
+    secure: env.NODE_ENV === 'production',
   };
 }
 
@@ -46,7 +56,7 @@ function sessionCookieOptions() {
   return {
     httpOnly: true,
     sameSite: 'lax' as const,
-    secure: process.env.NODE_ENV === 'production',
+    secure: env.NODE_ENV === 'production',
     path: '/',
   };
 }
@@ -57,7 +67,7 @@ async function createSession(res: Response, userId: string): Promise<void> {
   await withUser(userId, (client) =>
     client.query('INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)', [
       userId,
-      hashToken(rawToken),
+      hashSessionToken(rawToken),
       expiresAt,
     ]),
   );
@@ -67,65 +77,9 @@ async function createSession(res: Response, userId: string): Promise<void> {
   res.cookie(csrfCookie, csrfToken, { ...csrfCookieOptions(), expires: expiresAt });
 }
 
-async function requireSession(
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  const rawToken = req.cookies?.[sessionCookie] as string | undefined;
-  if (!rawToken) {
-    res
-      .status(401)
-      .json({ error: { code: 'UNAUTHENTICATED', message: 'Authentication required.' } });
-    return;
-  }
-
-  const session = await appPool.query(
-    'SELECT user_id, expires_at FROM public.lookup_session_by_token_hash($1)',
-    [hashToken(rawToken)],
-  );
-  const row = session.rows[0] as { user_id: string; expires_at: Date } | undefined;
-  if (!row || row.expires_at.getTime() <= Date.now()) {
-    res.clearCookie(sessionCookie);
-    res.status(401).json({ error: { code: 'SESSION_EXPIRED', message: 'Your session expired.' } });
-    return;
-  }
-
-  req.userId = row.user_id;
-  next();
-}
-
-function requireCsrf(req: Request, res: Response, next: NextFunction): void {
-  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
-    next();
-    return;
-  }
-
-  const origin = req.get('origin');
-  if (origin && origin !== env.WEB_ORIGIN) {
-    res
-      .status(403)
-      .json({ error: { code: 'CSRF_ORIGIN_REJECTED', message: 'Invalid request origin.' } });
-    return;
-  }
-
-  const cookieToken = req.cookies?.[csrfCookie] as string | undefined;
-  const headerToken = req.get('x-csrf-token');
-  if (
-    !cookieToken ||
-    !headerToken ||
-    Buffer.byteLength(cookieToken) !== Buffer.byteLength(headerToken) ||
-    !crypto.timingSafeEqual(Buffer.from(cookieToken), Buffer.from(headerToken))
-  ) {
-    res.status(403).json({ error: { code: 'CSRF_TOKEN_INVALID', message: 'Invalid CSRF token.' } });
-    return;
-  }
-  next();
-}
-
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 20,
+  limit: env.AUTH_RATE_LIMIT_PER_15_MIN,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
 });
@@ -192,7 +146,7 @@ router.post(
       await withUser(req.userId!, (client) =>
         client.query('DELETE FROM sessions WHERE user_id = $1 AND token_hash = $2', [
           req.userId,
-          hashToken(rawToken),
+          hashSessionToken(rawToken),
         ]),
       );
       res.clearCookie(sessionCookie, sessionCookieOptions());
@@ -226,9 +180,15 @@ router.delete(
   requireCsrf,
   async (req: AuthenticatedRequest, res, next) => {
     try {
-      await withUser(req.userId!, (client) =>
-        client.query('DELETE FROM users WHERE id = $1', [req.userId]),
-      );
+      const storagePaths = await withUser(req.userId!, async (client) => {
+        const files = await client.query<{ storage_path: string }>(
+          'SELECT storage_path FROM document_versions WHERE user_id = $1',
+          [req.userId],
+        );
+        await client.query('DELETE FROM users WHERE id = $1', [req.userId]);
+        return files.rows.map((row) => row.storage_path);
+      });
+      await Promise.all(storagePaths.map(deleteStoredUpload));
       res.clearCookie(sessionCookie, sessionCookieOptions());
       res.clearCookie(csrfCookie, csrfCookieOptions());
       res.status(204).end();
@@ -238,14 +198,55 @@ router.delete(
   },
 );
 
-export async function createApp(): Promise<express.Express> {
+async function assertEmbeddingDimension(providers: ProviderSet): Promise<void> {
+  if (providers.embeddings.dimensions !== env.EMBEDDING_DIMENSION) {
+    throw new Error(
+      `Embedding provider dimension ${providers.embeddings.dimensions} does not match configured ${env.EMBEDDING_DIMENSION}`,
+    );
+  }
+  const result = await appPool.query<{ embedding_type: string | null }>(
+    `SELECT format_type(a.atttypid, a.atttypmod) AS embedding_type
+     FROM pg_attribute AS a
+     WHERE a.attrelid = 'public.chunks'::regclass AND a.attname = 'embedding' AND NOT a.attisdropped`,
+  );
+  const expectedType = `vector(${env.EMBEDDING_DIMENSION})`;
+  if (result.rows[0]?.embedding_type !== expectedType) {
+    throw new Error(
+      `Database embedding column is ${result.rows[0]?.embedding_type ?? 'missing'}; expected ${expectedType}`,
+    );
+  }
+}
+
+export async function createApp(
+  options: {
+    providers?: ProviderSet;
+    rateLimits?: { uploads?: number; questions?: number };
+  } = {},
+): Promise<express.Express> {
   await getDummyPasswordHash();
+  const providers = options.providers ?? createProviders();
+  await assertEmbeddingDimension(providers);
   const app = express();
   app.use(helmet());
   app.use(cors({ origin: env.WEB_ORIGIN, credentials: true }));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
   app.use('/auth', router);
+  app.use(
+    '/documents',
+    createDocumentsRouter(
+      options.rateLimits?.uploads === undefined ? {} : { uploadLimit: options.rateLimits.uploads },
+    ),
+  );
+  app.use(
+    '/conversations',
+    createChatRouter(
+      providers,
+      options.rateLimits?.questions === undefined
+        ? {}
+        : { questionLimit: options.rateLimits.questions },
+    ),
+  );
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
 
@@ -256,8 +257,28 @@ export async function createApp(): Promise<express.Express> {
       });
       return;
     }
+    if (error instanceof AppError) {
+      res.status(error.status).json({ error: { code: error.code, message: error.message } });
+      return;
+    }
+    if (error instanceof multer.MulterError) {
+      const tooLarge = error.code === 'LIMIT_FILE_SIZE';
+      res.status(tooLarge ? 413 : 400).json({
+        error: {
+          code: tooLarge ? 'FILE_TOO_LARGE' : 'UPLOAD_ERROR',
+          message: tooLarge
+            ? 'The file exceeds the upload size limit.'
+            : 'The upload could not be processed.',
+        },
+      });
+      return;
+    }
+    if (error instanceof ProviderRateLimitError || error instanceof ProviderUnavailableError) {
+      res.status(503).json({ error: { code: error.code, message: error.message } });
+      return;
+    }
     process.stderr.write(
-      `Request failed: ${error instanceof Error ? error.message : 'Unknown error'}\n`,
+      `Request failed: ${error instanceof Error ? error.name : 'UnknownError'}\n`,
     );
     res
       .status(500)
