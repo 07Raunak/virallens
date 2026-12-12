@@ -12,7 +12,7 @@ alwaysApply: true
 - Use PostgreSQL 16 with pgvector, node-postgres, and a small migration runner.
 - Use Zod for request, parameter, and environment validation.
 - Store sessions in PostgreSQL and use secure httpOnly SameSite=Lax cookies plus CSRF protection.
-- Use Claude for generation/transcription and a provider interface for embeddings.
+- Use `LLMProvider`, `EmbeddingProvider`, and `PageTranscriber` interfaces. Default to free-tier Gemini; support Ollama locally without requiring it for the default answering path.
 - Use a PostgreSQL jobs table and `FOR UPDATE SKIP LOCKED`; do not add Redis.
 - Use Vitest and Supertest against real PostgreSQL.
 
