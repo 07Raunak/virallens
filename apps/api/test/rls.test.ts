@@ -62,7 +62,7 @@ beforeAll(async () => {
     import('../src/app.js'),
     import('../src/db.js'),
   ]);
-  testApi = createApp();
+  testApi = await createApp();
   runtimePool = appPool;
 });
 

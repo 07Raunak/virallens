@@ -3,7 +3,7 @@ import argon2 from 'argon2';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { z } from 'zod';
 import { authCredentialsSchema } from '@virallens/shared';
@@ -17,6 +17,14 @@ export type AuthenticatedRequest = Request & { userId?: string };
 
 const sessionCookie = 'virallens_session';
 const csrfCookie = 'virallens_csrf';
+let dummyPasswordHash: Promise<string> | undefined;
+
+function getDummyPasswordHash(): Promise<string> {
+  dummyPasswordHash ??= argon2.hash(crypto.randomBytes(32).toString('base64url'), {
+    type: argon2.argon2id,
+  });
+  return dummyPasswordHash;
+}
 
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -156,7 +164,11 @@ router.post('/login', authLimiter, async (req, res, next) => {
     );
     const user = result.rows[0] as { user_id: string; password_hash: string } | undefined;
 
-    if (!user || !(await argon2.verify(user.password_hash, input.password))) {
+    const passwordMatches = await argon2.verify(
+      user?.password_hash ?? (await getDummyPasswordHash()),
+      input.password,
+    );
+    if (!user || !passwordMatches) {
       res
         .status(401)
         .json({ error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password.' } });
@@ -226,7 +238,8 @@ router.delete(
   },
 );
 
-export function createApp(): express.Express {
+export async function createApp(): Promise<express.Express> {
+  await getDummyPasswordHash();
   const app = express();
   app.use(helmet());
   app.use(cors({ origin: env.WEB_ORIGIN, credentials: true }));
