@@ -2,6 +2,18 @@
 
 Private, multi-user document library with asynchronous ingestion and cited chat. Upload PDF, DOCX, or TXT files, then ask questions that are answered only from your own documents. Every answer needs a server-verified quote from a retrieved chunk, or the app abstains.
 
+## Features
+
+- Multi-user accounts with cookie sessions, CSRF checks, origin checks, rate limits, and forced row-level security on every tenant table.
+- PDF, DOCX, and UTF-8 TXT upload with magic-byte validation, per-file limits, and a per-user storage quota.
+- Asynchronous ingestion through a PostgreSQL job queue, with bounded provider concurrency and retry/backoff.
+- Hybrid retrieval (pgvector cosine + PostgreSQL full-text) fused with reciprocal rank fusion over the caller's current versions only.
+- Strict JSON answers with verified exact-quote citations; invalid citations are dropped and unsupported questions abstain with `I couldn't find this in your documents.`
+- Versioned re-uploads: same file name becomes version `N+1` with an atomic swap, stale completions discarded, and exact SHA-256 duplicates rejected.
+- Hard deletion of a document or the whole account, including versions, chunks, embeddings, jobs, citations, and stored files.
+- Plain-text React rendering for answers and quotes, plus prompt-injection defenses that treat document excerpts as untrusted data.
+- Deterministic test suite on real PostgreSQL, plus real-provider smoke and evaluation harnesses.
+
 ## Run it
 
 ```powershell
@@ -10,9 +22,41 @@ docker compose up --build
 # open http://localhost:3000
 ```
 
-Migrations, PostgreSQL, the API, the ingestion worker, and the web app start together. Stop everything with `docker compose down` (add `-v` to remove the database and uploads).
+Migrations, PostgreSQL, the API, the ingestion worker, and the web app start together. Stop everything with `docker compose down` (add `-v` to remove the database and uploads). If the images are already built, `docker compose up -d --no-build` starts the stack without rebuilding.
 
 Only a free-tier Gemini Developer API key is required. No paid tier or credit card is needed. The default free-tier models are `gemini-3.5-flash-lite` for answering and page transcription and `gemini-embedding-2` at 768 dimensions. Model IDs and quotas can change; they are environment variables, not hard-coded.
+
+## Prerequisites
+
+- Docker Desktop with Compose v2, about 4 GB of free RAM, and the repository checked out locally.
+- A free-tier Gemini API key from Google AI Studio.
+- For development outside Docker: Node.js 20+ (22 tested), npm, and PostgreSQL 16 with the `pgvector` extension.
+
+## Configuration
+
+`.env.example` lists every setting. Copy it to `.env` and never commit `.env`.
+
+| Variable                                                  | Required | Purpose                                                                |
+| --------------------------------------------------------- | -------- | ---------------------------------------------------------------------- |
+| `GEMINI_API_KEY`                                          | yes      | Free-tier Gemini key used for answering, transcription, and embeddings |
+| `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`                    | yes      | Passwords for the owner and non-owner app roles                        |
+| `SESSION_SECRET`                                          | yes      | Long random value used to sign session cookies                         |
+| `LLM_MODEL`, `PAGE_TRANSCRIBE_MODEL`                      | no       | Default `gemini-3.5-flash-lite`                                        |
+| `GEMINI_EMBEDDING_MODEL`, `EMBEDDING_DIMENSION`           | no       | Default `gemini-embedding-2` at `768`                                  |
+| `MAX_UPLOAD_BYTES`, `MAX_USER_STORAGE_BYTES`              | no       | Upload and per-user quota limits                                       |
+| `RAG_TOP_K`, `RAG_MIN_SCORE`, `RAG_VECTOR_MIN_SIMILARITY` | no       | Retrieval tuning                                                       |
+
+For a local API and web server instead of Docker:
+
+```powershell
+npm install
+npm run migrate
+npm run dev   # API on :4000, web on :3000
+```
+
+`npm run migrate` and the tests expect a reachable PostgreSQL instance and the connection strings from `.env`.
+
+A shell-level `GEMINI_API_KEY` overrides the value in `.env` when Docker Compose builds the container environment. If ingestion reports `API_KEY_INVALID` after editing `.env`, unset the stale shell variable or recreate the API container.
 
 ## Architecture
 
