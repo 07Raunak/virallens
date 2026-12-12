@@ -6,11 +6,15 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-virallens_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     ports:
-      - "5432:5432"
+      - '5432:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-virallens_admin} -d ${POSTGRES_DB:-virallens}"]
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -U ${POSTGRES_USER:-virallens_admin} -d ${POSTGRES_DB:-virallens}',
+        ]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -39,7 +43,7 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "4000:4000"
+      - '4000:4000'
     volumes:
       - api_storage:/app/storage
 
@@ -52,7 +56,7 @@ services:
     depends_on:
       - api
     ports:
-      - "3000:3000"
+      - '3000:3000'
 
 volumes:
   postgres_data:
