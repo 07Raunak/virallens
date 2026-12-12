@@ -143,10 +143,39 @@ export function createDocumentsRouter(options: { uploadLimit?: number } = {}): e
             [userId, documentId],
           );
           if (document.rowCount === 0) throw new AppError('DOCUMENT_NOT_FOUND', 404);
-          const versions = await client.query<{ storage_path: string }>(
-            'SELECT storage_path FROM document_versions WHERE user_id = $1 AND document_id = $2',
+          const versions = await client.query<{ id: string; storage_path: string }>(
+            'SELECT id, storage_path FROM document_versions WHERE user_id = $1 AND document_id = $2',
             [userId, documentId],
           );
+          const versionIds = versions.rows.map((row) => row.id);
+
+          // Assistant messages keep derived quotes. Remove citations that point at this
+          // document's chunks in the same transaction as the hard delete.
+          if (versionIds.length > 0) {
+            await client.query(
+              `UPDATE messages AS m
+               SET citations = COALESCE((
+                 SELECT jsonb_agg(citation)
+                 FROM jsonb_array_elements(m.citations) AS citation
+                 WHERE NOT EXISTS (
+                   SELECT 1 FROM chunks AS c
+                   WHERE c.user_id = m.user_id
+                     AND c.document_version_id = ANY($2::uuid[])
+                     AND c.id::text = citation->>'chunk_id'
+                 )
+               ), '[]'::jsonb)
+               WHERE m.user_id = $1
+                 AND EXISTS (
+                   SELECT 1
+                   FROM jsonb_array_elements(m.citations) AS citation
+                   JOIN chunks AS c
+                     ON c.id::text = citation->>'chunk_id' AND c.user_id = m.user_id
+                   WHERE c.user_id = $1 AND c.document_version_id = ANY($2::uuid[])
+                 )`,
+              [userId, versionIds],
+            );
+          }
+
           await client.query('DELETE FROM documents WHERE user_id = $1 AND id = $2', [
             userId,
             documentId,
@@ -196,6 +225,18 @@ export function createDocumentsRouter(options: { uploadLimit?: number } = {}): e
           );
           stalePaths.push(...failed.rows.map((row) => row.storage_path));
 
+          const usage = await client.query<{ used_bytes: string }>(
+            `SELECT COALESCE(SUM(byte_size), 0)::bigint AS used_bytes
+             FROM document_versions WHERE user_id = $1`,
+            [userId],
+          );
+          if (
+            Number(usage.rows[0]!.used_bytes) + upload.buffer.byteLength >
+            env.MAX_USER_STORAGE_BYTES
+          ) {
+            throw new AppError('STORAGE_QUOTA_EXCEEDED', 413);
+          }
+
           const documentId = crypto.randomUUID();
           const document = await client.query<{ id: string }>(
             `INSERT INTO documents (id, user_id, name) VALUES ($1, $2, $3)
@@ -212,8 +253,8 @@ export function createDocumentsRouter(options: { uploadLimit?: number } = {}): e
           const versionId = crypto.randomUUID();
           await client.query(
             `INSERT INTO document_versions
-          (id, user_id, document_id, version_number, content_hash, status, storage_path)
-         VALUES ($1, $2, $3, $4, $5, 'queued', $6)`,
+          (id, user_id, document_id, version_number, content_hash, status, storage_path, byte_size)
+         VALUES ($1, $2, $3, $4, $5, 'queued', $6, $7)`,
             [
               versionId,
               userId,
@@ -221,6 +262,7 @@ export function createDocumentsRouter(options: { uploadLimit?: number } = {}): e
               versionNumber.rows[0]!.version_number,
               contentHash,
               storagePath,
+              upload.buffer.byteLength,
             ],
           );
           await client.query(

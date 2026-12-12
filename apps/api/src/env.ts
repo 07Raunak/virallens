@@ -9,8 +9,8 @@ const envSchema = z.object({
   GEMINI_API_KEY: z.string().default(''),
   LLM_PROVIDER: z.enum(['gemini', 'ollama']).default('gemini'),
   LLM_MODEL: z.string().default('gemini-3.5-flash-lite'),
-  PAGE_TRANSCRIBE_MODEL: z.string().default('gemini-4-hydrogen'),
-  EMBEDDING_PROVIDER: z.enum(['gemini', 'ollama']).default('ollama'),
+  PAGE_TRANSCRIBE_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  EMBEDDING_PROVIDER: z.enum(['gemini', 'ollama']).default('gemini'),
   EMBEDDING_MODEL: z.string().default('nomic-embed-text'),
   GEMINI_EMBEDDING_MODEL: z.string().default('gemini-embedding-2'),
   EMBEDDING_DIMENSION: z.coerce
@@ -20,6 +20,7 @@ const envSchema = z.object({
     .default(768),
   OLLAMA_BASE_URL: z.string().url().default('http://localhost:11434'),
   MAX_UPLOAD_BYTES: z.coerce.number().int().positive().default(20971520),
+  MAX_USER_STORAGE_BYTES: z.coerce.number().int().positive().default(104857600),
   MAX_PDF_PAGES: z.coerce.number().int().positive().default(100),
   MAX_TRANSCRIPTION_PAGES: z.coerce.number().int().nonnegative().default(3),
   MAX_EMBEDDING_CONCURRENCY: z.coerce.number().int().positive().default(2),
