@@ -106,6 +106,7 @@ function requireCsrf(req: Request, res: Response, next: NextFunction): void {
   if (
     !cookieToken ||
     !headerToken ||
+    Buffer.byteLength(cookieToken) !== Buffer.byteLength(headerToken) ||
     !crypto.timingSafeEqual(Buffer.from(cookieToken), Buffer.from(headerToken))
   ) {
     res.status(403).json({ error: { code: 'CSRF_TOKEN_INVALID', message: 'Invalid CSRF token.' } });
