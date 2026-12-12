@@ -45,11 +45,14 @@ beforeAll(async () => {
     `ALTER ROLE "${appUser.replaceAll('"', '""')}" WITH LOGIN PASSWORD '${appPassword.replaceAll("'", "''")}' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`,
   );
 
-  const migration = await fs.readFile(
-    path.resolve(process.cwd(), 'migrations/001_initial.sql'),
-    'utf8',
-  );
-  await admin.query(migration);
+  const migrationsDirectory = path.resolve(process.cwd(), 'migrations');
+  const migrationFiles = (await fs.readdir(migrationsDirectory))
+    .filter((file) => file.endsWith('.sql'))
+    .sort();
+  for (const file of migrationFiles) {
+    const migration = await fs.readFile(path.join(migrationsDirectory, file), 'utf8');
+    await admin.query(migration);
+  }
   await admin.query(`GRANT USAGE ON SCHEMA public TO "${appUser.replaceAll('"', '""')}"`);
   await admin.query(
     `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "${appUser.replaceAll('"', '""')}"`,
