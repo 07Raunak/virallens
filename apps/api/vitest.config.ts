@@ -4,5 +4,6 @@ export default defineConfig({
   test: {
     environment: 'node',
     testTimeout: 30000,
+    exclude: ['**/node_modules/**', '**/dist/**'],
   },
 });

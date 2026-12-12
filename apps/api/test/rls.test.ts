@@ -45,6 +45,7 @@ let runtimePool: pg.Pool | undefined;
 let testApi: Express;
 let stopWorker: (() => void) | undefined;
 let testLlm: FakeLLMProvider;
+let testProviders: ReturnType<typeof createFakeProviders>['providers'];
 let testTranscriber: ReturnType<typeof createFakeProviders>['transcriber'];
 
 beforeAll(async () => {
@@ -85,6 +86,7 @@ beforeAll(async () => {
   ]);
   const fakeProviders = createFakeProviders();
   testLlm = fakeProviders.llm;
+  testProviders = fakeProviders.providers;
   testTranscriber = fakeProviders.transcriber;
   testApi = await createApp({ providers: fakeProviders.providers });
   runtimePool = appPool;
@@ -1126,6 +1128,17 @@ describe('ingestion isolation and cited chat', () => {
     expect(state.rows[0]!.current_version_id).not.toBe(oldVersionId);
     expect(state.rows[0]!.new_content).toContain('four days per week');
     await expect(fs.access(oldFile)).rejects.toThrow();
+
+    const { retrieveRelevantChunks } = await import('../src/chat/retrieval.js');
+    const retrieved = await retrieveRelevantChunks(
+      userId,
+      'Employees may work remotely up to four days per week',
+      testProviders.embeddings,
+    );
+    expect(retrieved.length).toBeGreaterThan(0);
+    expect(retrieved.every((chunk) => chunk.versionNumber === 2)).toBe(true);
+    expect(retrieved.some((chunk) => chunk.content.includes('four days per week'))).toBe(true);
+    expect(retrieved.some((chunk) => chunk.content.includes('three days per week'))).toBe(false);
   });
 
   it('hard-deletes a document and its versions, chunks, jobs, and stored file', async () => {
@@ -1167,6 +1180,87 @@ describe('ingestion isolation and cited chat', () => {
       (await request(testApi).get(`/documents/${documentId}`).set('Cookie', cookieHeader(cookies)))
         .status,
     ).toBe(404);
+  });
+
+  it('scrubs message citations that point at a hard-deleted document', async () => {
+    const signup = await signUp(`${crypto.randomUUID()}@example.test`, 'scrub-citations-password');
+    const cookies = parseAuthCookies(signup);
+    const upload = await uploadFixture(cookies, 'policy.txt');
+    expect(upload.status).toBe(202);
+    const documentId = upload.body.document_id as string;
+    await waitForDocument(cookies, documentId);
+
+    const conversationId = await createConversation(cookies);
+    const answer = await askQuestion(
+      cookies,
+      conversationId,
+      'Employees may work remotely up to three days per week',
+    );
+    expect(answer.status).toBe(201);
+    expect(answer.body.message.citations.length).toBeGreaterThan(0);
+    const assistantMessageId = answer.body.message.id as string;
+
+    const deleted = await request(testApi)
+      .delete(`/documents/${documentId}`)
+      .set('Cookie', cookieHeader(cookies))
+      .set('x-csrf-token', cookies.csrfToken)
+      .set('Origin', 'http://localhost:3000');
+    expect(deleted.status).toBe(204);
+
+    const messages = await request(testApi)
+      .get(`/conversations/${conversationId}/messages`)
+      .set('Cookie', cookieHeader(cookies));
+    expect(messages.status).toBe(200);
+    const assistant = (
+      messages.body.messages as Array<{ id: string; citations: unknown[]; content: string }>
+    ).find((message) => message.id === assistantMessageId);
+    expect(assistant).toBeDefined();
+    expect(assistant!.citations).toEqual([]);
+    expect(assistant!.content.length).toBeGreaterThan(0);
+  });
+
+  it('enforces the per-user storage quota before accepting an upload', async () => {
+    const signup = await signUp(`${crypto.randomUUID()}@example.test`, 'storage-quota-password');
+    const cookies = parseAuthCookies(signup);
+    const userId = signup.body.user.id as string;
+    const quota = Number(process.env.MAX_USER_STORAGE_BYTES ?? '104857600');
+    const documentId = crypto.randomUUID();
+    const versionId = crypto.randomUUID();
+
+    await withTenant(userId, async (client) => {
+      await client.query('INSERT INTO documents (id, user_id, name) VALUES ($1, $2, $3)', [
+        documentId,
+        userId,
+        'quota-filler.txt',
+      ]);
+      await client.query(
+        `INSERT INTO document_versions
+          (id, user_id, document_id, version_number, content_hash, status, storage_path, byte_size)
+         VALUES ($1, $2, $3, 1, $4, 'ready', $5, $6)`,
+        [versionId, userId, documentId, crypto.randomUUID(), 'test/quota-filler.txt', quota],
+      );
+      await client.query(
+        'UPDATE documents SET current_version_id = $1 WHERE id = $2 AND user_id = $3',
+        [versionId, documentId, userId],
+      );
+    });
+
+    const blocked = await uploadFixture(cookies, 'policy.txt');
+    expect(blocked.status).toBe(413);
+    expect(blocked.body.error.code).toBe('STORAGE_QUOTA_EXCEEDED');
+
+    const deleted = await request(testApi)
+      .delete(`/documents/${documentId}`)
+      .set('Cookie', cookieHeader(cookies))
+      .set('x-csrf-token', cookies.csrfToken)
+      .set('Origin', 'http://localhost:3000');
+    expect(deleted.status).toBe(204);
+
+    const allowed = await uploadFixture(cookies, 'policy.txt');
+    expect(allowed.status).toBe(202);
+    expect((await waitForDocument(cookies, allowed.body.document_id as string)).status).toBe(
+      'ready',
+    );
   });
 
   it('treats poisoned document text as untrusted and rejects uncited instruction-following answers', async () => {
