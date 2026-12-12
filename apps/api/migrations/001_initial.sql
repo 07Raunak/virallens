@@ -40,11 +40,21 @@ CREATE TABLE IF NOT EXISTS document_versions (
   UNIQUE (user_id, content_hash)
 );
 
-ALTER TABLE documents
-  ADD CONSTRAINT documents_current_version_fk
-  FOREIGN KEY (current_version_id)
-  REFERENCES document_versions(id)
-  ON DELETE SET NULL;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'documents_current_version_fk'
+      AND conrelid = 'public.documents'::regclass
+  ) THEN
+    ALTER TABLE documents
+      ADD CONSTRAINT documents_current_version_fk
+      FOREIGN KEY (current_version_id)
+      REFERENCES document_versions(id)
+      ON DELETE SET NULL;
+  END IF;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS chunks (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -122,34 +132,71 @@ ALTER TABLE conversations FORCE ROW LEVEL SECURITY;
 ALTER TABLE messages FORCE ROW LEVEL SECURITY;
 ALTER TABLE jobs FORCE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS users_tenant_policy ON users;
 CREATE POLICY users_tenant_policy ON users
   USING (id = NULLIF(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (id = NULLIF(current_setting('app.user_id', true), '')::uuid);
 
+DROP POLICY IF EXISTS sessions_tenant_policy ON sessions;
 CREATE POLICY sessions_tenant_policy ON sessions
   USING (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid);
 
+DROP POLICY IF EXISTS documents_tenant_policy ON documents;
 CREATE POLICY documents_tenant_policy ON documents
   USING (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid);
 
+DROP POLICY IF EXISTS document_versions_tenant_policy ON document_versions;
 CREATE POLICY document_versions_tenant_policy ON document_versions
   USING (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid);
 
+DROP POLICY IF EXISTS chunks_tenant_policy ON chunks;
 CREATE POLICY chunks_tenant_policy ON chunks
   USING (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid);
 
+DROP POLICY IF EXISTS conversations_tenant_policy ON conversations;
 CREATE POLICY conversations_tenant_policy ON conversations
   USING (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid);
 
+DROP POLICY IF EXISTS messages_tenant_policy ON messages;
 CREATE POLICY messages_tenant_policy ON messages
   USING (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid);
 
+DROP POLICY IF EXISTS jobs_tenant_policy ON jobs;
 CREATE POLICY jobs_tenant_policy ON jobs
   USING (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (user_id = NULLIF(current_setting('app.user_id', true), '')::uuid);
+
+CREATE OR REPLACE FUNCTION public.lookup_user_for_login(p_email text)
+RETURNS TABLE (user_id uuid, password_hash text)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT u.id, u.password_hash
+  FROM public.users AS u
+  WHERE u.email = p_email
+  LIMIT 1
+$$;
+
+CREATE OR REPLACE FUNCTION public.lookup_session_by_token_hash(p_token_hash text)
+RETURNS TABLE (user_id uuid, expires_at timestamptz)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT s.user_id, s.expires_at
+  FROM public.sessions AS s
+  WHERE s.token_hash = p_token_hash
+  LIMIT 1
+$$;
+
+REVOKE ALL ON FUNCTION public.lookup_user_for_login(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.lookup_session_by_token_hash(text) FROM PUBLIC;

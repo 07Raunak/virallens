@@ -1,10 +1,7 @@
 import { z } from 'zod';
 
 const envSchema = z.object({
-  DATABASE_URL: z.string().url(),
   APP_DATABASE_URL: z.string().url(),
-  APP_DB_USER: z.string().regex(/^[a-z][a-z0-9_]*$/),
-  APP_DB_PASSWORD: z.string().min(12),
   WEB_ORIGIN: z.string().url(),
   API_PORT: z.coerce.number().int().positive().default(4000),
   SESSION_SECRET: z.string().min(32),

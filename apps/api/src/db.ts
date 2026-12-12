@@ -2,7 +2,6 @@ import pg from 'pg';
 
 import { env } from './env.js';
 
-export const adminPool = new pg.Pool({ connectionString: env.DATABASE_URL });
 export const appPool = new pg.Pool({ connectionString: env.APP_DATABASE_URL });
 
 export async function withUser<T>(

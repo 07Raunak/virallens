@@ -23,9 +23,9 @@ async function main(): Promise<void> {
   if (roleExists.rowCount === 0) {
     await pool.query(`CREATE ROLE "${appUserName.replaceAll('"', '""')}" NOLOGIN`);
   }
-  await pool.query(`ALTER ROLE "${appUserName.replaceAll('"', '""')}" WITH LOGIN PASSWORD $1`, [
-    appPasswordValue,
-  ]);
+  await pool.query(
+    `ALTER ROLE "${appUserName.replaceAll('"', '""')}" WITH LOGIN PASSWORD '${appPasswordValue.replaceAll("'", "''")}' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`,
+  );
 
   const migrationsDirectory = path.resolve(process.cwd(), 'migrations');
   const files = (await readdir(migrationsDirectory)).filter((file) => file.endsWith('.sql')).sort();
@@ -46,6 +46,9 @@ async function main(): Promise<void> {
         `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${appUserName}`,
       );
       await client.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${appUserName}`);
+      await client.query(
+        `GRANT EXECUTE ON FUNCTION public.lookup_user_for_login(text), public.lookup_session_by_token_hash(text) TO ${appUserName}`,
+      );
 
       await client.query('COMMIT');
     } catch (error) {
