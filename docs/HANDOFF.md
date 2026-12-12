@@ -4,37 +4,48 @@ Last updated: 2026-12-12
 
 ## Status
 
-Phase 1 (asynchronous ingestion) and Phase 2 (cited chat) are implemented and the local gate passes against real PostgreSQL with deterministic test-only providers.
+Phases 1 through 5 are implemented. The local gate passes against real PostgreSQL with deterministic test-only providers, and the full Docker stack builds and starts. The one blocked item is live Gemini: the only available key was rejected by Google as invalid, so the real-provider smoke test and evaluation could not complete.
 
-- `npm run format:check`: pass
-- `npm run lint`: pass (0 errors, 0 warnings)
-- `npm run typecheck`: pass (api, web, shared)
-- `npm run test`: pass (24 tests, real PostgreSQL, fake providers)
-
-The real Gemini path, Ollama path, and the full Docker stack have not been exercised in this environment. See "Unverified" below.
+| Gate                          | Result                                                                             |
+| ----------------------------- | ---------------------------------------------------------------------------------- |
+| `npm run format:check`        | pass                                                                               |
+| `npm run lint`                | pass (0 errors, 0 warnings)                                                        |
+| `npm run typecheck`           | pass (api, web, shared)                                                            |
+| `npm run test`                | pass (27 tests, real PostgreSQL, fake providers)                                   |
+| `docker compose build` / `up` | pass; migrate completed, `/health` = `{"ok":true}`, `/` and `/login` = 200         |
+| `npm run smoke` (real Gemini) | blocked — 2/3 checks; signup and upload pass, ingestion fails on `API_KEY_INVALID` |
+| `npm run eval` (real Gemini)  | blocked — 0/12 attempted; Gemini key rejected                                      |
 
 ## What is done
 
 ### Ingestion
 
 - Upload endpoint accepts PDF, DOCX, and UTF-8 TXT, validates magic bytes plus extension, requires the DOCX package entries, and stores files under `STORAGE_DIR/users/<userId>/` with `0600` permissions.
-- Request and processing limits: `MAX_UPLOAD_BYTES`, `MAX_PDF_PAGES`, `MAX_TRANSCRIPTION_PAGES`, `PARSE_TIMEOUT_MS`, `EMBEDDING_BATCH_SIZE`, and `MAX_EMBEDDING_CONCURRENCY`.
-- Specific failures: `EMPTY_FILE`, `UNSUPPORTED_TYPE`, `FILE_TOO_LARGE`, `CORRUPT_FILE`, `PASSWORD_PROTECTED_PDF`, `TOO_MANY_PAGES`, `NO_EXTRACTABLE_TEXT`, `PARSE_TIMEOUT`, `PROVIDER_RATE_LIMITED`, `PROVIDER_UNAVAILABLE`, `EMBEDDING_DIMENSION_MISMATCH`.
+- Request and processing limits: `MAX_UPLOAD_BYTES`, `MAX_USER_STORAGE_BYTES`, `MAX_PDF_PAGES`, `MAX_TRANSCRIPTION_PAGES`, `PARSE_TIMEOUT_MS`, `EMBEDDING_BATCH_SIZE`, and `MAX_EMBEDDING_CONCURRENCY`.
+- Per-user storage quota sums `document_versions.byte_size` and rejects over-quota uploads with `413 STORAGE_QUOTA_EXCEEDED` before writing the file or row.
+- Specific failures: `EMPTY_FILE`, `UNSUPPORTED_TYPE`, `FILE_TOO_LARGE`, `CORRUPT_FILE`, `PASSWORD_PROTECTED_PDF`, `TOO_MANY_PAGES`, `NO_EXTRACTABLE_TEXT`, `PARSE_TIMEOUT`, `PROVIDER_RATE_LIMITED`, `PROVIDER_UNAVAILABLE`, `PROVIDER_CONFIGURATION_ERROR`, `EMBEDDING_DIMENSION_MISMATCH`, `STORAGE_QUOTA_EXCEEDED`.
 - PDF text is extracted with `pdfjs-dist`; sparse or table-like pages are transcribed once with Gemini (capped per document) and marked `low_confidence` when transcription is unavailable. DOCX tables become Markdown table chunks.
 - Jobs live in PostgreSQL and are claimed through `claim_ingest_job`, a narrow `SECURITY DEFINER` function owned by a `BYPASSRLS` worker role. All real work then runs through the app role with `app.user_id` set.
-- Provider calls batch embeddings, use `p-limit`, and retry 429/5xx with exponential backoff before surfacing `PROVIDER_RATE_LIMITED` / `PROVIDER_UNAVAILABLE`.
-- Exact `(user_id, content_hash)` duplicates return `409 DUPLICATE_DOCUMENT`. A failed version can be uploaded again: the failed row is replaced instead of blocking recovery.
-- Re-uploads activate atomically. Chunks, version status, `documents.current_version_id`, job completion, deletion of the previous version/chunks, and deletion of the old file all happen around one transaction. A newer version that finishes after an older in-flight upload wins; the stale upload is discarded.
-- Document and account deletion hard-delete database rows (RLS cascades) and stored files.
+- Provider calls batch embeddings, use `p-limit`, and retry 429/5xx with exponential backoff. A 400/401/403 becomes `PROVIDER_CONFIGURATION_ERROR` instead of an endless retry.
+- Exact `(user_id, content_hash)` duplicates return `409 DUPLICATE_DOCUMENT` with a message that says the current version already has those bytes. A failed version can be uploaded again: the failed row is replaced instead of blocking recovery.
+- Re-uploads activate atomically. Chunks, version status, `documents.current_version_id`, job completion, deletion of the previous version/chunks, and deletion of the old file all happen around one transaction. A newer version that finishes after an older in-flight upload wins; the stale upload is discarded. A failed activation leaves the old version active.
+- Citations and the documents UI show the version number and upload date.
 
 ### Chat with citations
 
 - Hybrid retrieval combines pgvector cosine search and Postgres full-text search with reciprocal rank fusion. Only the caller's current, `ready` versions are eligible, and the abstain threshold is checked before calling the LLM.
 - Answers are requested as strict JSON, validated with Zod, and retried once on invalid JSON.
 - Every citation is verified server-side: the quote must be a case/whitespace-normalized substring of the retrieved chunk. Invalid citations are dropped; if none remain, the response abstains with exactly `I couldn't find this in your documents.`
-- Prompts delimit retrieved excerpts as untrusted JSON data, disable tools, and define a system boundary that documents do not override. The web client renders message text and quotes as React text, not HTML.
+- Prompts delimit retrieved excerpts as untrusted JSON data, disable tools, and define a system boundary that documents do not override. The web client renders message text and quotes as React text, not HTML (asserted by `test/rendering.test.ts`).
 - Conversation history is bounded by `CHAT_HISTORY_TURNS`. Upload and question endpoints have independent per-user 15-minute limits returning `429 RATE_LIMITED`.
 - Malformed document and conversation UUIDs return `404` rather than `500`.
+
+### Deletion
+
+- `DELETE /documents/:id` hard-deletes the document, every version, chunk, embedding, `tsvector`, and job in one transaction. In the same transaction it removes citations pointing at those chunks from stored assistant messages. Stored files are then removed.
+- `DELETE /account` removes the user row, which cascades all tenant rows; stored files are removed afterwards.
+- Both routes require a CSRF token and an Origin match. The web UI shows a confirmation dialog before deleting.
+- No business data is cached by `user_id`. Rate-limit counters are in-memory and are not document or chat data.
 
 ### Security
 
@@ -42,42 +53,46 @@ The real Gemini path, Ollama path, and the full Docker stack have not been exerc
 - Every application query includes `user_id` explicitly. `withUser` sets `app.user_id` with `SET LOCAL` inside each transaction.
 - The app role is `NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION` and does not own tables. Auth lookups and job claiming use dedicated `SECURITY DEFINER` owners with narrowly scoped privileges.
 - Sessions store only SHA-256 token hashes, use httpOnly `SameSite=Lax` cookies, and require a separate CSRF cookie/header match plus Origin check on mutations. Passwords use Argon2id. Login timing is equalized for unknown emails.
-- Startup asserts that the provider embedding size and the database column are both 768.
+- Helmet headers, CORS locked to `WEB_ORIGIN`, a 1 MB JSON body limit, upload/page limits, and a per-user storage quota are configured through environment variables.
+- Startup asserts that the provider embedding size and the database column are both 768, and refuses to start if they disagree.
 - Error paths log only error names/codes, never document or question text.
 
 ## How to run
 
 ```powershell
 # From the repository root
+Copy-Item .env.example .env   # set GEMINI_API_KEY for the Gemini path
+docker compose up --build
+# open http://localhost:3000
+```
+
+This starts PostgreSQL, runs migrations, and starts the API plus web app. To develop on the host instead:
+
+```powershell
 docker compose up -d postgres
-
-# .env is ignored. Start from .env.example and set GEMINI_API_KEY if using Gemini.
-# EMBEDDING_PROVIDER=ollama expects Ollama at OLLAMA_BASE_URL (default 127.0.0.1:11434)
-# with `ollama pull nomic-embed-text`.
-
 npm run migrate
-
-# In separate terminals
 npm run dev --workspace apps/api
 npm run dev --workspace apps/web
 ```
 
-Open `http://localhost:3000`. Only PostgreSQL is required in Docker for host development.
+`EMBEDDING_PROVIDER=gemini` is the default and needs only `GEMINI_API_KEY`. The optional Ollama path expects Ollama at `OLLAMA_BASE_URL` with `ollama pull nomic-embed-text`; it was not exercised here.
 
 Tests use real PostgreSQL and deterministic providers; no API key or model download is needed:
 
 ```powershell
 npm run test
+npm run smoke   # real HTTP + real Gemini
+npm run eval    # real Gemini, 12 questions, writes eval/RESULTS.md
 ```
 
-Regenerate fixtures with `node scripts/generate-fixtures.mjs`.
+`smoke` and `eval` start the API themselves unless `API_URL` points at a running instance. Regenerate fixtures with `node scripts/generate-fixtures.mjs`.
 
 ## Unverified
 
-- **Real Gemini answering, transcription, and embeddings** were not called because `GEMINI_API_KEY` is empty. Model IDs were checked against the current Gemini docs (`gemini-3.5-flash-lite`, `gemini-4-hydrogen`, `gemini-embedding-2`) and the interactions/embedding request shapes typecheck, but live quota and response behavior need a key.
+- **Real Gemini answering, transcription, and embeddings** did not succeed. The available `GEMINI_API_KEY` returned `API_KEY_INVALID` from both a direct `models.list` request and the app. Model IDs were checked against the current Gemini docs (`gemini-3.5-flash-lite`, `gemini-embedding-2` at 768 dimensions) and the request shapes typecheck, but live quota and response behavior still need a valid key.
 - **Ollama** is installed but was not running; `nomic-embed-text` was not pulled, so the local embedding path was not exercised.
-- **Full Docker stack** (`api`, `migrate`, `web`) was not built or run; only the PostgreSQL container ran.
-- **Browser/manual E2E** was not performed; verification is the Supertest integration suite plus the web typecheck/lint.
+- **Browser/manual E2E** was not performed; verification is the Supertest integration suite plus the web typecheck/lint and a production build.
+- **Docker migration on a pre-005 database**: `005_storage_quota.sql` adds `byte_size` with `DEFAULT 0`, so old rows keep zero bytes until they are re-uploaded. The quota only accounts for versions created after this migration.
 
 ## Known issues and cuts
 
@@ -89,19 +104,25 @@ Regenerate fixtures with `node scripts/generate-fixtures.mjs`.
 - Rate-limit counters use the in-memory express-rate-limit store, so they are per-process. A multi-instance deployment needs a shared store.
 - The worker runs inside the API process. Claiming is safe for multiple processes, but there is no separate worker deployment.
 - The answer text itself is not semantically verified; grounding relies on required, verified citations and the abstain rule.
+- The free-tier Gemini terms may allow Google to use submitted content. Review them before uploading sensitive documents.
 
-## Mistakes found and fixed during this phase
+## Mistakes found and fixed
 
-- `pdfjs-dist` standard font data was passed as a `file://` URL, which failed on paths containing spaces (`RAUNAK KUMAR`). It now uses a forward-slash filesystem prefix.
-- Route handlers passed raw `req.params.id` to UUID lookups, producing `500` for malformed IDs. They now validate with Zod and return `404`.
-- The duplicate-content check prevented retrying a file whose first ingestion failed. Failed versions are now replaced on retry.
-- Concurrent completion of two versions could let an older upload become current. The worker now compares version numbers under the document row lock and discards stale completions.
-- Duplicate legacy `voyage`/`anthropic` keys at the end of the local ignored `.env` were removed so the 768-dimension Ollama/Gemini configuration is unambiguous.
-- The suspected model-name problem was not real: current Gemini docs confirm the configured model IDs.
+`docs/mistakes.md` has the full list with fixes. Highlights:
+
+- `gemini-4-hydrogen` was the default transcription model even though the brief said it was not listed; it was replaced with `gemini-3.5-flash-lite`.
+- The citation-scrub SQL used an unused `$2` parameter and returned 500; parameters were renumbered and a regression test was added.
+- Vitest picked up compiled `dist/test` files and raced on `ALTER ROLE`; `vitest.config.ts` now excludes `**/dist/**`.
+- Duplicate-content checks blocked retries after a failed ingestion; failed versions are now replaced.
+- Out-of-order version activation could make an older upload current; stale completions are discarded under the document lock.
+- Malformed UUIDs returned 500; Zod UUID checks now return 404.
+- DOCX magic bytes were rejected because `file-type` reports the OOXML MIME; the validator accepts both forms.
+- `pdfjs-dist` font URLs failed on a path containing a space; the loader uses a filesystem prefix.
+- The available Gemini key was invalid; this is recorded as a blocked verification, not a pass.
 
 ## Suggested next steps
 
-1. Add a Gemini key to `.env` and smoke-test one PDF upload plus one cited answer, including a scanned/table page.
+1. Put a valid free-tier Gemini key in `.env` and rerun `npm run smoke` and `npm run eval`; commit the generated `eval/RESULTS.md`.
 2. Start Ollama, pull `nomic-embed-text`, and repeat ingestion/chat with `EMBEDDING_PROVIDER=ollama`.
-3. Build and run the full `docker compose up` stack once, including migrations and the web container.
-4. Consider an embedding backfill migration or a note in the upgrade runbook before any real 1024-dimension data exists.
+3. Backfill `byte_size` for pre-005 versions if the database already has production content.
+4. Consider splitting the worker into its own process and using a shared rate-limit store before horizontal scaling.
