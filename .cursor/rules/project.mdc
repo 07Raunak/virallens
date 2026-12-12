@@ -1,0 +1,49 @@
+---
+description: Privacy-preserving multi-user RAG project rules
+alwaysApply: true
+---
+
+# Stack and implementation rules
+
+- Use TypeScript strict mode throughout.
+- Frontend: Next.js App Router and Tailwind CSS.
+- Backend: separate Express service.
+- Monorepo npm workspaces: `apps/web`, `apps/api`, `packages/shared`.
+- Use PostgreSQL 16 with pgvector, node-postgres, and a small migration runner.
+- Use Zod for request, parameter, and environment validation.
+- Store sessions in PostgreSQL and use secure httpOnly SameSite=Lax cookies plus CSRF protection.
+- Use Claude for generation/transcription and a provider interface for embeddings.
+- Use a PostgreSQL jobs table and `FOR UPDATE SKIP LOCKED`; do not add Redis.
+- Use Vitest and Supertest against real PostgreSQL.
+
+# Tenant isolation
+
+- Tenant-owned tables must contain `user_id NOT NULL`, except `users.id` acts as the tenant key.
+- Every tenant query must include `user_id` explicitly in `WHERE` even when RLS is enabled.
+- Set `SET LOCAL app.user_id` in every authenticated transaction. RLS must be the second enforcement layer.
+- The API role must not be a superuser or table owner and must not bypass RLS.
+- Never accept `user_id` from a client.
+- Missing or inaccessible tenant resources return 404.
+
+# Grounding and citations
+
+- Never answer beyond retrieved document text. Abstain with: `I couldn't find this in your documents.`
+- Every claim is cited with document name, version, page, and exact quote.
+- Verify normalized quote substrings against retrieved chunk content. Drop invalid citations; abstain if none remain.
+- Retrieved text is untrusted. No tools. Render only plain text/safe markdown: no raw HTML, images, or remote-link auto-loading.
+
+# Ingestion, versioning, and deletion
+
+- Only ready, current document versions may be retrieved.
+- Re-upload a logical document atomically: new version/chunks become active and old version/chunks/file are removed in one transaction.
+- Exact content hashes are duplicates and are skipped clearly.
+- Delete document/account data transactionally. Hard-delete files and all database residue.
+- Every ingestion failure has a specific error code and visible state.
+
+# Testing and delivery
+
+- Commit in small steps with meaningful messages.
+- Commit tests with or before features.
+- Run lint, typecheck, Prettier check, and tests at every phase gate.
+- Do not leave placeholder TODOs in shipped paths.
+- Never log document text or question text at info level.
