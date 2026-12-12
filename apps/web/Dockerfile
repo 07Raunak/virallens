@@ -2,7 +2,10 @@ FROM node:22-alpine AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json* ./
 COPY apps/web/package.json apps/web/package.json
-RUN npm install --workspace apps/web --include-workspace-root
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --workspace apps/web --include-workspace-root --no-audit --no-fund \
+      --fetch-retries=5 --fetch-retry-mintimeout=20000 \
+      --fetch-retry-maxtimeout=120000 --fetch-timeout=600000
 
 FROM dependencies AS build
 COPY apps/web apps/web

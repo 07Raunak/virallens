@@ -3,7 +3,10 @@ WORKDIR /app
 COPY package.json package-lock.json* ./
 COPY apps/api/package.json apps/api/package.json
 COPY packages/shared/package.json packages/shared/package.json
-RUN npm install --workspaces --include-workspace-root
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --workspaces --include-workspace-root --no-audit --no-fund \
+      --fetch-retries=5 --fetch-retry-mintimeout=20000 \
+      --fetch-retry-maxtimeout=120000 --fetch-timeout=600000
 COPY . .
 RUN npm run build --workspace apps/api
 EXPOSE 4000
